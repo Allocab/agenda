@@ -1,5 +1,6 @@
 # AgendaTS
-
+This forke exist for mongodb version migration
+The actual mongodb Lib version is 6.20.0
 (full typed version of agendaJS)
 
 <p align="center">
@@ -13,7 +14,7 @@ This was originally a fork of agenda.js,
 it differs from the original version in following points:
 
 - Complete rewrite in Typescript (fully typed!)
-- mongodb4 driver (supports mongodb 5.x)
+- mongodb driver (supports mongodb 6.20.0)
 - Supports mongoDB sharding by name
 - touch() can have an optional progress parameter (0-100)
 - Bugfixes and improvements for locking & job processing (concurrency, lockLimit,..)
@@ -76,7 +77,7 @@ _Kudos for making the comparison chart goes to [Bull](https://www.npmjs.com/pack
 
 Install via NPM
 
-    npm install @hokify/agenda
+    npm install @allocab/agenda
 
 You will also need a working [Mongo](https://www.mongodb.com/) database (v4+) to point it to.
 
@@ -142,7 +143,7 @@ agenda.define(
 
 # Full documentation
 
-See also https://hokify.github.io/agenda/
+See also https://hokify.github.io/agenda/ (original repository)
 
 Agenda's basic control structure is an instance of an agenda. Agenda's are
 mapped to a database collection and load the jobs from within.
