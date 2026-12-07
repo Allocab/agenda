@@ -1,0 +1,126 @@
+name: Copie des versions npmjs vers GitHub Packages
+
+# Migration de @allocab vers GitHub Packages (décembre 2026).
+# Ce paquet n'existe que sur npmjs. Ce workflow recopie sur GitHub Packages les versions publiées sur npmjs, dans
+# l'ordre de publication, en finissant par la version « latest » de npmjs. Le contenu de chaque archive est repris
+# tel quel. Seuls deux champs du package.json sont réécrits : `publishConfig` est retiré, pour publier sur GitHub, et
+# `repository` pointe vers ce dépôt, pour y rattacher le paquet.
+# Les versions déjà présentes sur GitHub sont sautées : on peut relancer le workflow sans risque.
+# Par défaut, il fait une simulation, qui liste ce qui serait copié sans rien publier.
+
+on:
+  workflow_dispatch:
+    inputs:
+      versions:
+        description: Versions à copier, séparées par des espaces (vide = toutes)
+        required: false
+        default: ''
+      dry_run:
+        description: Simulation, sans rien publier
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: copie-npmjs-vers-github
+  cancel-in-progress: false
+
+env:
+  PACKAGE: '@allocab/agenda'
+
+jobs:
+  copie:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Copier les versions
+        env:
+          NPM_READ_TOKEN: ${{ secrets.NPM_TOKEN }}
+          GITHUB_PACKAGES_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSIONS: ${{ inputs.versions }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          REPOSITORY_URL: git+https://github.com/${{ github.repository }}.git
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/copie"
+          mkdir -p "$work/archives"
+          cd "$work"
+
+          # Une configuration par registre. Les jetons restent dans l'environnement, jamais dans un fichier.
+          if [ -n "${NPM_READ_TOKEN:-}" ]; then
+            echo '//registry.npmjs.org/:_authToken=${NPM_READ_TOKEN}' > npmjs.npmrc
+          else
+            : > npmjs.npmrc
+          fi
+          echo '//npm.pkg.github.com/:_authToken=${GITHUB_PACKAGES_TOKEN}' > github.npmrc
+          npmjs() { npm --userconfig "$work/npmjs.npmrc" --registry https://registry.npmjs.org/ "$@"; }
+          github() { npm --userconfig "$work/github.npmrc" --registry https://npm.pkg.github.com/ "$@"; }
+
+          npmjs view "$PACKAGE" time versions dist-tags --json > npmjs.json
+          github view "$PACKAGE" versions --json > github.json 2>/dev/null || echo '[]' > github.json
+
+          # Plan : versions npmjs absentes de GitHub, dans l'ordre de publication, « latest » en dernier.
+          node -e '
+            const fs = require("fs");
+            const list = (v) => (v == null ? [] : [].concat(v));
+            const src = JSON.parse(fs.readFileSync("npmjs.json", "utf8"));
+            let present = [];
+            try { present = list(JSON.parse(fs.readFileSync("github.json", "utf8"))); } catch {}
+            const versions = list(src.versions);
+            const latest = src["dist-tags"].latest;
+            const wanted = (process.env.VERSIONS || "").split(/\s+/).filter(Boolean);
+            const missing = wanted.filter((v) => !versions.includes(v));
+            if (missing.length) { console.error("Versions absentes de npmjs : " + missing.join(" ")); process.exit(1); }
+            const order = versions
+              .filter((v) => v !== latest)
+              .sort((a, b) => new Date(src.time[a]) - new Date(src.time[b]))
+              .concat(versions.includes(latest) ? [latest] : []);
+            for (const v of order) {
+              if (wanted.length && !wanted.includes(v)) continue;
+              if (present.includes(v)) continue;
+              console.log(v);
+            }
+          ' > plan.txt
+          latest=$(node -p 'require("./npmjs.json")["dist-tags"].latest')
+          total=$(node -p '[].concat(require("./npmjs.json").versions).length')
+          echo "$PACKAGE : $total versions sur npmjs (latest $latest), $(wc -l < plan.txt) à copier."
+
+          while read -r version; do
+            [ -n "$version" ] || continue
+            tag=copie-npmjs
+            [ "$version" = "$latest" ] && tag=latest
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "à copier : $version ($tag)"
+              continue
+            fi
+            rm -rf paquet archives/*
+            npmjs pack "$PACKAGE@$version" --pack-destination archives --ignore-scripts > /dev/null
+            mkdir paquet
+            tar -xzf archives/*.tgz -C paquet
+            node -e '
+              const fs = require("fs");
+              const file = process.argv[1];
+              const pkg = JSON.parse(fs.readFileSync(file, "utf8"));
+              delete pkg.publishConfig;
+              pkg.repository = { type: "git", url: process.env.REPOSITORY_URL };
+              fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + "\n");
+            ' paquet/package/package.json
+            # Garde-fou : l'archive republiée doit contenir exactement les fichiers de l'archive npmjs.
+            tar -tzf archives/*.tgz | sed 's#^package/##' | grep -v '/$' | sort > attendu.txt
+            (cd paquet/package && npm pack --dry-run --json --ignore-scripts 2> /dev/null) \
+              | node -e 'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+                  for (const f of JSON.parse(s)[0].files) console.log(f.path);
+                });' | sort > obtenu.txt
+            if ! diff attendu.txt obtenu.txt; then
+              echo "Contenu différent pour $version : arrêt avant publication."
+              exit 1
+            fi
+            (cd paquet/package && github publish --ignore-scripts --tag "$tag")
+            echo "copiée : $version ($tag)"
+          done < plan.txt
