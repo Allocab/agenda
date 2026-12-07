@@ -63,7 +63,10 @@ jobs:
           github() { npm --userconfig "$work/github.npmrc" --registry https://npm.pkg.github.com/ "$@"; }
 
           npmjs view "$PACKAGE" time versions dist-tags --json > npmjs.json
-          github view "$PACKAGE" versions --json > github.json 2>/dev/null || echo '[]' > github.json
+          # Versions déjà sur GitHub, lues dans le document du paquet : `npm view` passe par le tag `latest`, qui
+          # n'existe pas tant que la copie n'est pas finie.
+          curl -fsS -H "Authorization: Bearer $GITHUB_PACKAGES_TOKEN" \
+            "https://npm.pkg.github.com/${PACKAGE/\//%2f}" -o github.json 2> /dev/null || echo '{}' > github.json
 
           # Plan : versions npmjs absentes de GitHub, dans l'ordre de publication, « latest » en dernier.
           node -e '
@@ -71,7 +74,7 @@ jobs:
             const list = (v) => (v == null ? [] : [].concat(v));
             const src = JSON.parse(fs.readFileSync("npmjs.json", "utf8"));
             let present = [];
-            try { present = list(JSON.parse(fs.readFileSync("github.json", "utf8"))); } catch {}
+            try { present = Object.keys(JSON.parse(fs.readFileSync("github.json", "utf8")).versions || {}); } catch {}
             const versions = list(src.versions);
             const latest = src["dist-tags"].latest;
             const wanted = (process.env.VERSIONS || "").split(/\s+/).filter(Boolean);
