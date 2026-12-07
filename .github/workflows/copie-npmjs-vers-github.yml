@@ -99,10 +99,12 @@ jobs:
               echo "à copier : $version ($tag)"
               continue
             fi
-            rm -rf paquet archives/*
+            rm -rf paquet controle archives/* sortie.tgz
             npmjs pack "$PACKAGE@$version" --pack-destination archives --ignore-scripts > /dev/null
+            origine=$(ls archives/*.tgz)
+            racine=$(tar -tzf "$origine" | awk -F/ 'NR == 1 { print $1 }')
             mkdir paquet
-            tar -xzf archives/*.tgz -C paquet
+            tar -xzf "$origine" -C paquet
             node -e '
               const fs = require("fs");
               const file = process.argv[1];
@@ -110,17 +112,23 @@ jobs:
               delete pkg.publishConfig;
               pkg.repository = { type: "git", url: process.env.REPOSITORY_URL };
               fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + "\n");
-            ' paquet/package/package.json
-            # Garde-fou : l'archive republiée doit contenir exactement les fichiers de l'archive npmjs.
-            tar -tzf archives/*.tgz | sed 's#^package/##' | grep -v '/$' | sort > attendu.txt
-            (cd paquet/package && npm pack --dry-run --json --ignore-scripts 2> /dev/null) \
-              | node -e 'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
-                  for (const f of JSON.parse(s)[0].files) console.log(f.path);
-                });' | sort > obtenu.txt
-            if ! diff attendu.txt obtenu.txt; then
+            ' "paquet/$racine/package.json"
+            # L'archive est refaite avec tar. On ne lance jamais npm dans le dossier du paquet : même avec
+            # --ignore-scripts, `npm pack` y exécute le script `prepare` (build, suppression de lib/...).
+            # Comme npm, l'archive ne contient que des fichiers, sans entrées de dossier.
+            (cd paquet && find "$racine" -type f | LC_ALL=C sort) \
+              | tar --owner=0 --group=0 --numeric-owner --mtime='1985-10-26 08:15:00Z' \
+                  -czf sortie.tgz -C paquet --no-recursion -T -
+            # Garde-fou : à part le package.json racine, les deux archives doivent être identiques, octet par octet.
+            mkdir -p controle/npmjs controle/github
+            tar -xzf "$origine" -C controle/npmjs
+            tar -xzf sortie.tgz -C controle/github
+            ecarts=$(diff -rq controle/npmjs controle/github | grep -vxF "Files controle/npmjs/$racine/package.json and controle/github/$racine/package.json differ" || true)
+            if [ -n "$ecarts" ]; then
+              echo "$ecarts"
               echo "Contenu différent pour $version : arrêt avant publication."
               exit 1
             fi
-            (cd paquet/package && github publish --ignore-scripts --tag "$tag")
+            github publish "$work/sortie.tgz" --ignore-scripts --tag "$tag"
             echo "copiée : $version ($tag)"
           done < plan.txt
